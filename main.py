@@ -47,7 +47,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="MovieBox Resolver",
-    version="4.0.0",
+    version="5.0.0",
     lifespan=lifespan
 )
 
@@ -62,14 +62,16 @@ app.add_middleware(
 @app.get("/")
 async def resolve(
     tmdbId: int = Query(None, gt=0),
-    type: str = Query("movie", pattern="^movie$"),
-    subjectId: str = Query(None, min_length=1)
+    type: str = Query("movie", pattern="^(movie|tv)$"),
+    subjectId: str = Query(None, min_length=1),
+    season: int = Query(None, ge=1),
+    episode: int = Query(None, ge=1)
 ):
     client = app.state.client
 
-    # --------------------------------
-    # 1. FETCH ALL LANGUAGE VARIANTS
-    # --------------------------------
+    # ==================================
+    # 1. FETCH LANGUAGE VARIANTS
+    # ==================================
     if tmdbId is not None:
 
         if subjectId:
@@ -78,9 +80,15 @@ async def resolve(
                 status_code=400
             )
 
+        if season is not None or episode is not None:
+            return JSONResponse(
+                {"ok": False, "reason": "Season and episode are only used with subjectId"},
+                status_code=400
+            )
+
         try:
             response = await client.get(
-                f"{NETMIRROR_BASE}/api/variants-tmdb/movie/{tmdbId}"
+                f"{NETMIRROR_BASE}/api/variants-tmdb/{type}/{tmdbId}"
             )
 
             response.raise_for_status()
@@ -91,7 +99,7 @@ async def resolve(
             return {
                 "ok": True,
                 "tmdbId": tmdbId,
-                "type": "movie",
+                "type": type,
                 "title": data.get("title"),
                 "totalVariants": len(variants),
                 "variants": variants
@@ -121,15 +129,39 @@ async def resolve(
                 status_code=500
             )
 
-    # --------------------------------
-    # 2. FETCH SELECTED LANGUAGE QUALITY VARIANTS
-    # --------------------------------
+    # ==================================
+    # 2. FETCH SELECTED LANGUAGE QUALITIES
+    # ==================================
     if subjectId:
 
+        if type == "tv":
+            if season is None or episode is None:
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "reason": "TV requires season and episode"
+                    },
+                    status_code=400
+                )
+        elif season is not None or episode is not None:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "reason": "Season and episode are only valid for TV"
+                },
+                status_code=400
+            )
+
         try:
+            params = {"subjectId": subjectId}
+
+            if type == "tv":
+                params["se"] = season
+                params["ep"] = episode
+
             response = await client.get(
                 f"{NETMIRROR_BASE}/api/download-info",
-                params={"subjectId": subjectId}
+                params=params
             )
 
             response.raise_for_status()
@@ -160,6 +192,9 @@ async def resolve(
             return {
                 "ok": bool(qualities),
                 "subjectId": subjectId,
+                "type": type,
+                "season": season if type == "tv" else None,
+                "episode": episode if type == "tv" else None,
                 "totalQualities": len(qualities),
                 "qualities": qualities
             }
