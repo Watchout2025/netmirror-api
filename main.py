@@ -1,6 +1,5 @@
 
 import os
-import asyncio
 import httpx
 
 from contextlib import asynccontextmanager
@@ -19,9 +18,6 @@ _proxy = (
 )
 
 _verify = os.environ.get("SSL_CA_BUNDLE") or True
-
-# Maximum simultaneous download-info requests
-semaphore = asyncio.Semaphore(10)
 
 
 @asynccontextmanager
@@ -51,7 +47,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="NetMirror Resolver",
-    version="2.1.0",
+    version="3.0.0",
     lifespan=lifespan
 )
 
@@ -68,7 +64,7 @@ async def root():
     return {
         "ok": True,
         "service": "netmirror-resolver",
-        "version": "2.1.0"
+        "version": "3.0.0"
     }
 
 
@@ -77,169 +73,64 @@ async def health():
     return {"ok": True}
 
 
-async def get_variant_qualities(
-    client,
-    variant,
-    media_type,
-    season,
-    episode
+@app.get("/resolve")
+async def resolve(
+    tmdbId: int = Query(..., gt=0),
+    type: str = Query("movie", pattern="^(movie|tv)$")
 ):
-    language = variant.get("language") or "Unknown"
-    subject_id = str(variant.get("dubSubjectId") or "")
-
-    if not subject_id:
-        return {
-            "language": language,
-            "ok": False,
-            "reason": "no subjectId",
-            "qualities": []
-        }
-
-    params = {"subjectId": subject_id}
-
-    if media_type == "tv":
-        params["se"] = season
-        params["ep"] = episode
+    client = app.state.client
 
     try:
-        async with semaphore:
-            response = await client.get(
-                f"{NETMIRROR_BASE}/api/download-info",
-                params=params
-            )
+        response = await client.get(
+            f"{NETMIRROR_BASE}/api/variants-tmdb/{type}/{tmdbId}"
+        )
 
         response.raise_for_status()
         data = response.json()
 
-        qualities = []
-
-        for q in data.get("qualities") or []:
-            url = q.get("url") or ""
-
-            if url.startswith("/"):
-                url = NETMIRROR_BASE + url
-
-            qualities.append({
-                "res": q.get("res"),
-                "size": q.get("size"),
-                "url": url,
-                "raw": q.get("raw") or ""
-            })
-
-        qualities.sort(
-            key=lambda x: int(x["res"] or 0),
-            reverse=True
-        )
-
-        return {
-            "language": language,
-            "subjectId": subject_id,
-            "ok": bool(qualities),
-            "qualities": qualities
-        }
-
-    except (httpx.TimeoutException, httpx.RequestError) as e:
-        return {
-            "language": language,
-            "subjectId": subject_id,
-            "ok": False,
-            "reason": f"Network error: {str(e)[:150]}",
-            "qualities": []
-        }
-
-    except Exception as e:
-        return {
-            "language": language,
-            "subjectId": subject_id,
-            "ok": False,
-            "reason": str(e)[:150],
-            "qualities": []
-        }
-
-
-@app.get("/resolve")
-async def resolve(
-    tmdbId: int = Query(..., gt=0),
-    type: str = Query("movie", pattern="^(movie|tv)$"),
-    season: int = Query(0, ge=0),
-    episode: int = Query(0, ge=0)
-):
-    client = app.state.client
-
-    if type == "tv" and (season < 1 or episode < 1):
-        return JSONResponse(
-            {
-                "ok": False,
-                "reason": "TV requires season and episode"
-            },
-            status_code=400
-        )
-
-    try:
-        # Fetch all language variants
-        response = await client.get(
-            f"{NETMIRROR_BASE}/api/variants-tmdb/{type}/{tmdbId}",
-            timeout=10.0
-        )
-
-        if response.status_code != 200:
-            return JSONResponse({
-                "ok": False,
-                "reason": f"variants HTTP {response.status_code}"
-            }, status_code=502)
-
-        data = response.json()
         variants = data.get("variants") or []
 
-        if not variants:
-            return {
-                "ok": False,
-                "reason": "no variants"
-            }
-
-        # Fetch every language concurrently
-        results = await asyncio.gather(
-            *[
-                get_variant_qualities(
-                    client,
-                    variant,
-                    type,
-                    season,
-                    episode
-                )
-                for variant in variants
-            ]
-        )
-
-        successful = [
-            item for item in results
-            if item["ok"]
-        ]
-
         return {
-            "ok": bool(successful),
+            "ok": True,
             "tmdbId": tmdbId,
             "type": type,
             "title": data.get("title"),
-            "totalVariants": len(results),
-            "availableVariants": len(successful),
-            "variants": results
+            "totalVariants": len(variants),
+            "variants": variants
         }
 
     except httpx.TimeoutException:
-        return JSONResponse({
-            "ok": False,
-            "reason": "NetMirror request timed out"
-        }, status_code=504)
+        return JSONResponse(
+            {
+                "ok": False,
+                "reason": "MovieBox request timed out"
+            },
+            status_code=504
+        )
+
+    except httpx.HTTPStatusError as e:
+        return JSONResponse(
+            {
+                "ok": False,
+                "reason": f"MovieBox HTTP {e.response.status_code}"
+            },
+            status_code=502
+        )
 
     except httpx.RequestError as e:
-        return JSONResponse({
-            "ok": False,
-            "reason": f"Network error: {str(e)[:150]}"
-        }, status_code=502)
+        return JSONResponse(
+            {
+                "ok": False,
+                "reason": f"Network error: {str(e)[:150]}"
+            },
+            status_code=502
+        )
 
     except Exception as e:
-        return JSONResponse({
-            "ok": False,
-            "reason": str(e)[:200]
-        }, status_code=500)
+        return JSONResponse(
+            {
+                "ok": False,
+                "reason": str(e)[:200]
+            },
+            status_code=500
+        )
