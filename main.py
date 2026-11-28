@@ -46,8 +46,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="NetMirror Resolver",
-    version="3.0.0",
+    title="MovieBox Resolver",
+    version="4.0.0",
     lifespan=lifespan
 )
 
@@ -60,77 +60,143 @@ app.add_middleware(
 
 
 @app.get("/")
-async def root():
-    return {
-        "ok": True,
-        "service": "netmirror-resolver",
-        "version": "3.0.0"
-    }
+async def resolve(
+    tmdbId: int = Query(None, gt=0),
+    type: str = Query("movie", pattern="^movie$"),
+    subjectId: str = Query(None, min_length=1)
+):
+    client = app.state.client
+
+    # --------------------------------
+    # 1. FETCH ALL LANGUAGE VARIANTS
+    # --------------------------------
+    if tmdbId is not None:
+
+        if subjectId:
+            return JSONResponse(
+                {"ok": False, "reason": "Use either tmdbId or subjectId"},
+                status_code=400
+            )
+
+        try:
+            response = await client.get(
+                f"{NETMIRROR_BASE}/api/variants-tmdb/movie/{tmdbId}"
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+            variants = data.get("variants") or []
+
+            return {
+                "ok": True,
+                "tmdbId": tmdbId,
+                "type": "movie",
+                "title": data.get("title"),
+                "totalVariants": len(variants),
+                "variants": variants
+            }
+
+        except httpx.TimeoutException:
+            return JSONResponse(
+                {"ok": False, "reason": "MovieBox request timed out"},
+                status_code=504
+            )
+
+        except httpx.HTTPStatusError as e:
+            return JSONResponse(
+                {"ok": False, "reason": f"MovieBox HTTP {e.response.status_code}"},
+                status_code=502
+            )
+
+        except httpx.RequestError as e:
+            return JSONResponse(
+                {"ok": False, "reason": f"Network error: {str(e)[:150]}"},
+                status_code=502
+            )
+
+        except Exception as e:
+            return JSONResponse(
+                {"ok": False, "reason": str(e)[:200]},
+                status_code=500
+            )
+
+    # --------------------------------
+    # 2. FETCH SELECTED LANGUAGE QUALITY VARIANTS
+    # --------------------------------
+    if subjectId:
+
+        try:
+            response = await client.get(
+                f"{NETMIRROR_BASE}/api/download-info",
+                params={"subjectId": subjectId}
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+            qualities = []
+
+            for q in data.get("qualities") or []:
+                url = q.get("url") or ""
+
+                if url.startswith("/"):
+                    url = NETMIRROR_BASE + url
+
+                qualities.append({
+                    "res": q.get("res"),
+                    "size": q.get("size"),
+                    "url": url,
+                    "raw": q.get("raw") or ""
+                })
+
+            qualities.sort(
+                key=lambda x: int(
+                    str(x["res"] or "0").lower().replace("p", "")
+                ),
+                reverse=True
+            )
+
+            return {
+                "ok": bool(qualities),
+                "subjectId": subjectId,
+                "totalQualities": len(qualities),
+                "qualities": qualities
+            }
+
+        except httpx.TimeoutException:
+            return JSONResponse(
+                {"ok": False, "reason": "MovieBox request timed out"},
+                status_code=504
+            )
+
+        except httpx.HTTPStatusError as e:
+            return JSONResponse(
+                {"ok": False, "reason": f"MovieBox HTTP {e.response.status_code}"},
+                status_code=502
+            )
+
+        except httpx.RequestError as e:
+            return JSONResponse(
+                {"ok": False, "reason": f"Network error: {str(e)[:150]}"},
+                status_code=502
+            )
+
+        except Exception as e:
+            return JSONResponse(
+                {"ok": False, "reason": str(e)[:200]},
+                status_code=500
+            )
+
+    return JSONResponse(
+        {
+            "ok": False,
+            "reason": "Provide tmdbId or subjectId"
+        },
+        status_code=400
+    )
 
 
 @app.get("/health")
 async def health():
     return {"ok": True}
-
-
-@app.get("/resolve")
-async def resolve(
-    tmdbId: int = Query(..., gt=0),
-    type: str = Query("movie", pattern="^(movie|tv)$")
-):
-    client = app.state.client
-
-    try:
-        response = await client.get(
-            f"{NETMIRROR_BASE}/api/variants-tmdb/{type}/{tmdbId}"
-        )
-
-        response.raise_for_status()
-        data = response.json()
-
-        variants = data.get("variants") or []
-
-        return {
-            "ok": True,
-            "tmdbId": tmdbId,
-            "type": type,
-            "title": data.get("title"),
-            "totalVariants": len(variants),
-            "variants": variants
-        }
-
-    except httpx.TimeoutException:
-        return JSONResponse(
-            {
-                "ok": False,
-                "reason": "MovieBox request timed out"
-            },
-            status_code=504
-        )
-
-    except httpx.HTTPStatusError as e:
-        return JSONResponse(
-            {
-                "ok": False,
-                "reason": f"MovieBox HTTP {e.response.status_code}"
-            },
-            status_code=502
-        )
-
-    except httpx.RequestError as e:
-        return JSONResponse(
-            {
-                "ok": False,
-                "reason": f"Network error: {str(e)[:150]}"
-            },
-            status_code=502
-        )
-
-    except Exception as e:
-        return JSONResponse(
-            {
-                "ok": False,
-                "reason": str(e)[:200]
-            },
-            status_code=500
-        )
