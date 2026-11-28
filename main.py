@@ -12,11 +12,22 @@ import os
 
 import httpx
 from fastapi import FastAPI, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 NETMIRROR_BASE = os.environ.get("NETMIRROR_BASE", "https://net79.cc").rstrip("/")
 
 app = FastAPI(title="NetMirror Resolver", version="1.0.0")
+
+# The site calls /resolve straight from the browser (no Vercel relay),
+# so the API must allow cross-origin reads. It returns public stream
+# URLs only — no auth, no user data.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
 
 _proxy = os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy") or None
 # SSL_CA_BUNDLE: path to a CA bundle for TLS verification (only needed
